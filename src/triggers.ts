@@ -1,12 +1,14 @@
+import api, { route } from "@forge/api";
 import { Queue, type AsyncEvent } from "@forge/events";
+import { extractDecision } from "./ai/extract";
 
 /**
  * Jira triggers push jobs to async queues and return at once, so model calls never run inside a trigger's time
  * limit (spec 0004, 0003). Consumers do the work.
  *
- * M1 spike (#15): the consumers only log what they received and how long the job waited in the queue, to prove
- * the trigger → queue → consumer path on a real site and to measure it. The guard and capture logic replaces the
- * consumer bodies in M2; the payload shapes below are the contract between triggers and consumers.
+ * M1 spikes (#15, #16): guardConsumer logs queue timing; captureConsumer fetches the comment plus two comments of
+ * context and runs one Forge LLM extraction call, logging latency, tokens and credit cost without logging raw
+ * comment or decision text. Full guard and capture storage logic replaces these bodies in M2.
  */
 
 export const GUARD_QUEUE = "guard-queue";
@@ -82,15 +84,75 @@ export async function guardConsumer(event: AsyncEvent<GuardJob>): Promise<void> 
   );
 }
 
+/** Extracts plain text from a Jira v3 ADF comment body (or returns a plain string as-is). */
+export function adfToText(node: unknown): string {
+  if (typeof node === "string") return node;
+  if (!node || typeof node !== "object") return "";
+  const n = node as { type?: string; text?: string; content?: unknown[] };
+  if (n.type === "text" && typeof n.text === "string") return n.text;
+  if (n.type === "hardBreak") return "\n";
+  if (!Array.isArray(n.content)) return "";
+  const sep = n.type === "paragraph" || n.type === "heading" ? "" : "\n";
+  return n.content.map(adfToText).filter(Boolean).join(sep);
+}
+
+interface JiraCommentList {
+  comments?: { id?: string; body?: unknown }[];
+}
+
 export async function captureConsumer(event: AsyncEvent<CaptureJob>): Promise<void> {
   const { issueKey, commentId, queuedAt } = event.body;
+  const base = {
+    spike: "capture-consumer",
+    issueKey,
+    commentId,
+    waitedMs: Date.now() - queuedAt,
+    retry: event.retryContext?.retryCount ?? 0,
+  };
+
+  const res = await api.asApp().requestJira(route`/rest/api/3/issue/${issueKey}/comment`);
+  if (!res.ok) {
+    console.log(JSON.stringify({ ...base, fetchStatus: res.status }));
+    return;
+  }
+
+  const body = (await res.json()) as JiraCommentList;
+  const comments = body.comments ?? [];
+  const idx = comments.findIndex((c) => String(c.id) === String(commentId));
+  if (idx === -1) {
+    console.log(JSON.stringify({ ...base, fetchStatus: "comment_not_found" }));
+    return;
+  }
+
+  const commentText = adfToText(comments[idx]?.body).trim();
+  if (!commentText) {
+    console.log(JSON.stringify({ ...base, skipped: "empty_comment" }));
+    return;
+  }
+  const contextTexts = comments
+    .slice(Math.max(0, idx - 2), idx)
+    .map((c) => adfToText(c.body).trim())
+    .filter(Boolean);
+
+  const extraction = await extractDecision(commentText, contextTexts);
   console.log(
     JSON.stringify({
-      spike: "capture-consumer",
-      issueKey,
-      commentId,
-      waitedMs: Date.now() - queuedAt,
-      retry: event.retryContext?.retryCount ?? 0,
+      ...base,
+      llm: extraction.ok
+        ? {
+            ok: true,
+            ...extraction.metrics,
+            candidate: extraction.candidate !== null,
+            rejectedReason: extraction.rejectedReason ?? null,
+            kind: extraction.candidate?.kind ?? null,
+            confidence: extraction.candidate?.confidence ?? null,
+          }
+        : {
+            ok: false,
+            reason: extraction.reason,
+            error: extraction.error,
+            ...extraction.metrics,
+          },
     }),
   );
 }

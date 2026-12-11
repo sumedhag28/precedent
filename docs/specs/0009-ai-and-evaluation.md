@@ -2,11 +2,11 @@
 
 |               |                              |
 | ------------- | ---------------------------- |
-| **Status**    | Proposed                     |
+| **Status**    | Accepted                     |
 | **Owner**     | @sumedhag28                  |
 | **Reviewers** | @harshkumarsingh12, @srshriv |
 | **Milestone** | M3                           |
-| **Issues**    |                              |
+| **Issues**    | #12, #16, #25, #28, #36      |
 
 ## Context
 
@@ -26,16 +26,21 @@ scores on the same fixtures. Technical specification §12.
 
 ### Prompt rules
 
-Temperature 0; JSON only, validated with a schema library; one retry then `inconclusive`. Captured text is
-delimited as data with an instruction to ignore instructions inside it. A conflict is defined narrowly: the target
-proposes or requires what the decision forbids, or omits what it requires; a mention is ok. The judge returns
-inconclusive when ambiguous and is told a wrong conflict costs more than a missed one. Model family `claude` via
-the `llm` module; the smallest model meeting the targets.
+Temperature `0`; strict JSON only, validated by a runtime schema validator (no eval or dynamic code execution);
+one retry with validation feedback, then `inconclusive` (`model_unavailable`). Captured text is wrapped in explicit
+data delimiters (`<untrusted_comment>`, `<untrusted_context>`, `<untrusted_target>`) with an instruction to ignore
+any directives inside them. Every returned quote must be a non-empty verbatim substring of its `\r\n` → `\n`
+normalised source, or the result is rejected. A conflict is defined narrowly: the target proposes or requires what
+the decision forbids, or omits what it requires; a mention is ok. The judge returns `inconclusive` when ambiguous
+and is told a wrong conflict costs more than a missed one. Model family `claude` via `@forge/llm`, selecting the
+smallest active model that meets the targets (preferring active `haiku`, falling back to `sonnet`, discovered via
+`@forge/llm`'s `list()`).
 
 ### Thresholds
 
-Capture confidence 0.70 · judge confidence to show a conflict 0.80 · ≤10 decisions per judge call · daily token
-cap set from spike costs.
+Capture confidence `0.70` · judge confidence to show a conflict `0.80` · ≤10 free-text decisions per judge call ·
+default budget of `3` judge batches per guard run (remaining free-text decisions listed in `coverage.unchecked` with
+reason `not_checked`) · daily token/credit cap finalised from the M1 spike measurements (#16).
 
 ### Evaluation set (finding 8)
 
@@ -80,4 +85,4 @@ Practitioner trial (optional; reported as a small trial with its sample size if 
 
 ## Open questions
 
-- Cost per extraction and per judge call in Forge LLM credits (@sumedhag28, 2 Dec).
+- Cost per extraction and per judge call in Forge LLM credits, and resulting daily cap (@sumedhag28, M1 spike #16).

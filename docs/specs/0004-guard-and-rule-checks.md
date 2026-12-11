@@ -2,11 +2,11 @@
 
 |               |                                                                                     |
 | ------------- | ----------------------------------------------------------------------------------- |
-| **Status**    | Proposed                                                                            |
+| **Status**    | Accepted                                                                            |
 | **Owner**     | @sumedhag28 (rule checkers, judge) · @harshkumarsingh12 (guard pipeline, freshness) |
 | **Reviewers** | @harshkumarsingh12, @srshriv                                                        |
 | **Milestone** | M2                                                                                  |
-| **Issues**    |                                                                                     |
+| **Issues**    | #7, #22, #24                                                                        |
 
 ## Context
 
@@ -23,7 +23,9 @@ On work-item create, on any update that changes the **freshness key**, and on de
 
 ### Freshness key (finding 1)
 
-`{ textHash(summary + description), scopeKeys (sorted), decisionRevisions: { DEC-n: revision } }`.
+`{ textHash, scopeKeys, decisionRevisions }` where `textHash` is lowercase hex SHA-256 over normalised
+`summary + "\n" + description` (trimmed, `\r\n` → `\n`), `scopeKeys` is sorted, and `decisionRevisions` maps each
+applicable `DEC-n` to its current `revision`.
 The trigger recomputes it on `avi:jira:updated:issue` (including component changes); a mismatch queues a guard
 job. Every job carries a per-target `sequence` taken when it was queued; when it finishes, it writes only if its
 sequence is the latest. The validator recomputes the key at transition time (0005).
@@ -50,13 +52,17 @@ sequence is the latest. The validator recomputes the key at transition time (000
 | process_rule   | `requiredPhrase` / `requiredField`               | A work item missing the element when moving to a guarded status                                                  | —                                                                                             | —                                                       |
 | free_text      | —                                                | Judge says conflict above the threshold, both quotes are substrings                                              | Below threshold, ambiguous, or model failure                                                  | Topic merely mentioned                                  |
 
-Every rule conflict carries `evidence` (the matched passage). Rule results carry no confidence number.
+Every rule conflict carries `evidence` (the matched passage). Rule results carry no confidence number. Any
+inconclusive result carries an `InconclusiveReason` (`ambiguous_intent`, `unsupported_analysis`, `low_confidence`,
+`model_unavailable`, `cap_reached`, or `not_checked`). Overall verdict (`src/core/verdict.ts`) returns `ok` only
+when `coverage.unchecked.length === 0` and `coverage.checked === coverage.applicable`.
 
 ## Interfaces
 
 `FreshnessKey`, `Check`, `CheckResult`, `Coverage`, `InconclusiveReason` in `src/core/contract.ts`. Queue payload
-`{ issueKey, sequence }`. Checkers: `src/rules/<kind>.ts` exporting
-`check(rule, { text?, diff? }) => CheckResult`.
+`GuardJob = { issueKey: string; eventType: string; changedFields: string[]; queuedAt: number }` (`src/triggers.ts`,
+with monotonic per-target `sequence` recorded on `Check`). Checkers: `src/rules/<kind>.ts` exporting
+`check(decisionId: string, rule, target: { text?: string; diff?: string }) => CheckResult`.
 
 ## Acceptance criteria
 
